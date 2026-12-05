@@ -1,99 +1,127 @@
 const STORAGE_KEY = 'kivoz:censura-activa';
 
-// Lista local de términos y raíces frecuentes en español chileno y general.
-// La detección se hace por palabra completa para reducir falsos positivos.
+// Términos frecuentes de lenguaje ofensivo en español, incluyendo variantes
+// chilenas/latinoamericanas y abreviaturas habituales en chat.
 const PROFANITY_WORDS = new Set(`
   aweona aweonao aweonaos aweonada aweonadas aweonados ahueona ahueonao ahueonada
-  chucha chuchas chuchada chuchadas chuchesumadre chuchatumadre
-  chuchatumare chuchesumare chuchesumadre
-  conchetumare conchetumadres conchetumadre conchesumadre conchesumare
-  conchesumadres ctm ctma ctmm ctmr ctmre
-  culiao culiaos culiao culiaos culiaos culiaos culiada culiadas culiado culiados
-  qliao qliaos qlia qlas qlo qlos ql qlia qliao
-  maraco maracos maraca maracas maricon maricona maricones mariconas
+  chucha chuchas chuchada chuchadas chuchesumadre chuchatumadre chuchatumare chuchesumare
+  conchetumare conchetumadres conchetumadre conchesumadre conchesumare conchesumadres
+  ctm ctma ctmm ctmr ctmre ctmql ctmmmm
+  culiao culiaos culiada culiadas culiado culiados culia culias culiaos
+  qliao qliaos qlia qlas qlo qlos ql qlia qliao qlq
+  maraco maracos maraca maracas maricon maricona maricones mariconas marica maricas
   mierda mierdas mrd pichula pichulas pichulazo pico picos
   perkin perkines perkinazo sacowea saco wea
-  puta putas puto putos putear puteada puteado puteados
-  cagada cagadas cagado cagados cagao cagaos cagar cago cagando
-  reculia reculiado reculiaos reculiao reculiada
+  puta putas puto putos putear puteada puteado puteados putearte putearlo
+  cagada cagadas cagado cagados cagao cagaos cagar cago cagando cagaste caguen
+  reculia reculiado reculiaos reculiao reculiada reculias
   weon weona weones weonas wn wna wnes wea weas hueon hueona hueones hueonas
   huea hueas huevon huevona huevones huevonas
   cabron cabrona cabrones cabronas carajo carajos coño joder jodido jodida
-  gilipollas pendejo pendeja pendejos pendejas malparido malparida
-  marica maricas hijueputa hijueputas
+  gilipollas pendejo pendeja pendejos pendejas malparido malparida malparidos
+  hijueputa hijueputas hijuepucha hijuepuchas gonorrea gonorreas careverga
+  verga vergas mamaguevo mamaguevos mamahuevo mamahuevos chingada chingado
+  chingar chingas chingues chinguen pinche pendeja pendejo pendejos pendejas
+  zorra zorras zorron zorrón puta madre mierda mierdaql
+  imbecil imbeciles estupido estupida estupidos estupidas idiota idiotas imbécil
+  bastardos bastarda bastardo desgraciado desgraciada desgraciados
+  racista racistas nazi nazis hitler
 `.trim().split(/\s+/));
+
+// Raíces flexivas; solo se comparan contra tokens enteros para evitar que una
+// grosería accidentalmente detectada dentro de una palabra normal censure todo.
+const PROFANITY_ROOTS = [
+  'weon', 'hueon', 'huev', 'aweon', 'ahueon', 'culia', 'qlia', 'reculia',
+  'conchetum', 'conchesum', 'chuch', 'pichul', 'maricon', 'marac', 'mierd',
+  'put', 'cagad', 'cagao', 'cagar', 'cabr', 'pendej', 'malparid', 'hijueput',
+  'gonorre', 'mamaguev', 'mamahuev', 'ching', 'zorr', 'imbecil', 'estupid',
+  'bastard', 'desgraciad', 'verga',
+];
 
 const normalize = value => value.normalize('NFD')
   .replace(/[\u0300-\u036f]/g, '')
   .toLocaleLowerCase('es')
   .replace(/[0]/g, 'o').replace(/[1!|]/g, 'i').replace(/[3]/g, 'e')
   .replace(/[@4]/g, 'a').replace(/[5$]/g, 's').replace(/[7]/g, 't')
-  .replace(/[^a-z0-9]/g, '');
+  // Elimina separadores intercalados y repeticiones para detectar c.t.m. / weeeon.
+  .replace(/[^a-z0-9]/g, '')
+  .replace(/(.)\1{2,}/g, '$1$1');
 
-const isProfanity = token => {
+const tokenIsOffensive = token => {
   const word = normalize(token);
   if (!word) return false;
   if (PROFANITY_WORDS.has(word)) return true;
-  // Sufijos flexivos y variantes coloquiales, sin bloquear por fragmentos internos.
-  return /^(?:weon|hueon|huev|aweon|ahueon|culia|qlia|reculia|conchetum|conchesum|chuch|pichul|maricon|maric|marac|mierd|put[ao]|pute|cagad|cagao|cagar|cabr[oó]n|pendej|malparid|hijueput)[a-z0-9]*$/.test(word);
+  if (word.length < 4) return false;
+  return PROFANITY_ROOTS.some(root => word.startsWith(root));
 };
 
-// La primera capa mantiene el control visual y el pitido. Esta capa amplía
-// el reconocimiento y entrega los términos detectados como una palabra que
-// la primera capa ya censura, para que ambas rutas de voz (Web Speech y Piper)
-// apliquen exactamente el mismo silencio/pitido.
-const synthesis = window.speechSynthesis;
-const previousSpeak = synthesis?.speak?.bind(synthesis);
-if (previousSpeak) {
-  synthesis.speak = utterance => {
-    let enabled = false;
-    try { enabled = localStorage.getItem(STORAGE_KEY) === 'true'; } catch { /* Preferencia no accesible. */ }
-    if (enabled && utterance instanceof SpeechSynthesisUtterance) {
-      // También cubre insultos de varias palabras; no se conserva el texto
-      // ofensivo en el audio, solo se pasa el marcador censurable al lector.
-      let text = utterance.text.replace(/\b(?:hijo\s+de\s+puta|hija\s+de\s+puta|concha\s+de\s+tu\s+madre|concha\s+tu\s+madre)\b/giu, 'weon');
-      text = text.replace(/[\p{L}\p{N}]+(?:[._'’\-][\p{L}\p{N}]+)*/gu, token => isProfanity(token) ? 'weon' : token);
-      utterance.text = text;
-    }
-    return previousSpeak(utterance);
-  };
+const THREAT_PATTERNS = [
+  /\bte voy a (?:matar|asesinar|apuñalar|disparar|golpear|pegar|violar|secuestrar)\b/,
+  /\bvoy a (?:matarte|asesinarte|apuñalarte|dispararte|golpearte|pegarte|violarte|secuestrarte)\b/,
+  /\b(?:te voy a|voy a) (?:hacer|dejar) (?:mierda|cagar|sufrir)\b/,
+  /\b(?:ojala|ojalá) te (?:mueras|maten|violen|maten)\b/,
+  /\b(?:te espero|se donde vives|se donde encontrarte)\b/,
+  /\b(?:mata|maten|matar) (?:a )?(?:todos|esa gente|los|las)\b/,
+  /\b(?:odio|muerte a) (?:los|las)\b/,
+  /\b(?:negro|negra|judio|judia|gay|lesbiana|trans) (?:de mierda|asqueroso|asquerosa|debe morir)\b/,
+  /\b(?:te voy a|quiero) (?:violar|abusar de|forzar)\b/,
+  /\b(?:mandate|anda a) (?:matar|suicidarte)\b/,
+];
+
+function detectOffensiveContent(value) {
+  if (typeof value !== 'string' || !value) return false;
+  const normalizedText = value.normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLocaleLowerCase('es')
+    .replace(/[0]/g, 'o').replace(/[1!|]/g, 'i').replace(/[3]/g, 'e')
+    .replace(/[@4]/g, 'a').replace(/[5$]/g, 's').replace(/[7]/g, 't')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/(.)\1{2,}/g, '$1$1')
+    .trim();
+  if (THREAT_PATTERNS.some(pattern => pattern.test(normalizedText))) return true;
+
+  const tokens = value.match(/[\p{L}\p{N}]+/gu) || [];
+  if (tokens.some(tokenIsOffensive)) return true;
+
+  // Insultos compuestos aunque se escriban juntos o con signos separadores.
+  const compact = normalize(value);
+  return /(?:hijodeputa|hijadeputa|conchadetumadre|conchatumadre|hijodelagranputa|andatealaputa|andatealamierda|vetealamierda|vetealaputa|chupalamonda|chupala)/.test(compact);
 }
 
-// Refuerza el pitido corto de la capa base con una señal continua tipo censor,
-// respetando el volumen del lector. Si Web Audio no está disponible, la palabra
-// sigue omitida: no se expone el insulto como alternativa.
-const originalCreateOscillator = window.AudioContext || window.webkitAudioContext;
-if (originalCreateOscillator) {
-  const context = new originalCreateOscillator();
-  const originalCreateGain = context.createGain.bind(context);
-  const originalOscillator = context.createOscillator.bind(context);
-  let busy = false;
-  const playCensorBeep = async () => {
-    if (busy) return;
-    busy = true;
-    try {
-      if (context.state === 'suspended') await context.resume();
-      const oscillator = originalOscillator();
-      const gain = originalCreateGain();
-      const now = context.currentTime;
-      oscillator.type = 'square';
-      oscillator.frequency.setValueAtTime(1000, now);
-      gain.gain.setValueAtTime(0.001, now);
-      gain.gain.exponentialRampToValueAtTime(0.18, now + 0.025);
-      gain.gain.setValueAtTime(0.18, now + 0.42);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.48);
-      oscillator.connect(gain);
-      gain.connect(context.destination);
-      oscillator.start(now);
-      oscillator.stop(now + 0.49);
-      await new Promise(resolve => setTimeout(resolve, 500));
-    } catch { /* El mensaje censurado no se reproduce aunque el navegador silencie Web Audio. */ }
-    finally { busy = false; }
-  };
-  // La capa base reproduce un tono breve por marcador; aquí se configura un
-  // pitido reconocible en el mismo contexto de audio cuando el dispositivo lo permite.
-  window.kivozPlayCensorBeep = playCensorBeep;
+function censorIsEnabled() {
+  try { return localStorage.getItem(STORAGE_KEY) === 'true'; } catch { return false; }
 }
+
+let audioContext;
+async function playCensorBeep(volume = 0.8) {
+  try {
+    audioContext ||= new (window.AudioContext || window.webkitAudioContext)();
+    const context = audioContext;
+    if (context.state === 'suspended') await context.resume();
+    const oscillator = context.createOscillator();
+    const gain = context.createGain();
+    const now = context.currentTime;
+    oscillator.type = 'square';
+    oscillator.frequency.setValueAtTime(1000, now);
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.exponentialRampToValueAtTime(Math.max(0.015, Math.min(0.2, volume * 0.2)), now + 0.025);
+    gain.gain.setValueAtTime(Math.max(0.015, Math.min(0.2, volume * 0.2)), now + 0.42);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.48);
+    oscillator.connect(gain);
+    gain.connect(context.destination);
+    oscillator.start(now);
+    oscillator.stop(now + 0.49);
+    await new Promise(resolve => setTimeout(resolve, 500));
+  } catch {
+    // El contenido ofensivo permanece bloqueado aunque el navegador silencie audio.
+  }
+}
+
+// El módulo principal usa estas funciones para cortar la reproducción antes de
+// que el texto llegue a Web Speech o a la generación local de audio Piper.
+window.kivozCensuraActiva = censorIsEnabled;
+window.kivozDetectarContenido = detectOffensiveContent;
+window.kivozEmitirPitido = playCensorBeep;
 
 function mountToggle() {
   const strip = document.querySelector('.connection-strip');
@@ -119,22 +147,20 @@ function mountToggle() {
     document.head.append(style);
   }
 
-  let enabled = false;
-  try { enabled = localStorage.getItem(STORAGE_KEY) === 'true'; } catch { /* Se mantiene el valor predeterminado. */ }
   const toggle = document.createElement('button');
   toggle.type = 'button';
   toggle.id = 'kivoz-censura';
   toggle.className = 'censura-control';
   toggle.setAttribute('role', 'switch');
-  toggle.setAttribute('aria-label', 'Activar censura automática de groserías');
-  toggle.setAttribute('aria-checked', String(enabled));
-  toggle.innerHTML = '<span class="censura-copy"><strong>Censura automática</strong><small>Detecta groserías frecuentes en español y chileno, y las sustituye por un pitido. No requiere añadir palabras.</small></span><i class="censura-switch" aria-hidden="true"></i>';
+  toggle.setAttribute('aria-label', 'Activar censura automática de contenido ofensivo');
+  toggle.setAttribute('aria-checked', String(censorIsEnabled()));
+  toggle.innerHTML = '<span class="censura-copy"><strong>Censura automática</strong><small>Bloquea insultos, lenguaje discriminatorio y amenazas frecuentes antes de generar la voz. La detección es orientativa y no garantiza evitar sanciones.</small></span><i class="censura-switch" aria-hidden="true"></i>';
   toggle.addEventListener('click', () => {
-    enabled = !enabled;
+    const enabled = !censorIsEnabled();
     toggle.setAttribute('aria-checked', String(enabled));
     try { localStorage.setItem(STORAGE_KEY, String(enabled)); } catch { /* El interruptor funciona durante esta sesión. */ }
   });
-  connectButton.insertAdjacentElement('afterend', toggle);
+  strip.querySelector('button:not(#kivoz-censura)').insertAdjacentElement('afterend', toggle);
 }
 
 new MutationObserver(mountToggle).observe(document.documentElement, { childList: true, subtree: true });
