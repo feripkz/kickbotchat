@@ -24,17 +24,20 @@ const piperAssets = {
   },
 };
 
-// Bloquea el mensaje completo antes de enviarlo a Web Speech o Piper.
 const censorChatAudio = {
-  name: 'censor-chat-audio',
+  name: 'censor-chat-words',
   transform(code, id) {
-    if (!id.endsWith('/src/main.jsx') || !code.includes('const s = currentSettings.current;')) return null;
+    if (!id.endsWith('/src/main.jsx')) return null;
+
     const marker = 'const s = currentSettings.current;';
+    if (!code.includes(marker)) return null;
+
     const guard = `${marker}
     if (window.kivozCensuraActiva?.() && window.kivozDetectarContenido?.([item.user, item.text].join(' '))) {
-      window.kivozEmitirPitido?.(s.volume).then(() => finishItem(item, true));
-      return;
+      const volumenLectura = s.volume;
+      try { localStorage.setItem('kivoz:censura-volumen', String(volumenLectura)); } catch {}
     }`;
+
     const transformed = code.replace(marker, guard);
     return transformed === code ? null : { code: transformed, map: null };
   },
