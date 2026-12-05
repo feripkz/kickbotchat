@@ -24,17 +24,17 @@ const piperAssets = {
   },
 };
 
-// Corta el mensaje en la cola antes de entregarlo a Web Speech o Piper, así la
-// censura funciona también con voces generadas localmente y no solo con el
-// sintetizador del navegador. Se bloquea el mensaje completo ante contenido
-// detectado para no arriesgar la lectura de partes de una amenaza/insulto.
+// Bloquea el mensaje completo antes de enviarlo a Web Speech o Piper.
 const censorChatAudio = {
   name: 'censor-chat-audio',
   transform(code, id) {
-    if (!id.endsWith('/src/main.jsx')) return null;
+    if (!id.endsWith('/src/main.jsx') || !code.includes('const s = currentSettings.current;')) return null;
     const marker = 'const s = currentSettings.current;';
-    if (!code.includes(marker)) return null;
-    const guard = `${marker}\n    if (window.kivozCensuraActiva?.() && window.kivozDetectarContenido?.([item.user, item.text].join(' '))) {\n      window.kivozEmitirPitido?.(s.volume).then(() => finishItem(item, true));\n      return;\n    }`;
+    const guard = `${marker}
+    if (window.kivozCensuraActiva?.() && window.kivozDetectarContenido?.([item.user, item.text].join(' '))) {
+      window.kivozEmitirPitido?.(s.volume).then(() => finishItem(item, true));
+      return;
+    }`;
     const transformed = code.replace(marker, guard);
     return transformed === code ? null : { code: transformed, map: null };
   },
