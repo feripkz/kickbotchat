@@ -1,12 +1,14 @@
 # Kivoz
 
-Kivoz es un estudio web en español que lee comentarios públicos de Kick y TikTok LIVE. Incluye cuentas con acceso por contraseña, preferencias separadas por usuario, modo claro/oscuro y un panel privado para administrar usuarios y modelos de voz Piper. Permite configurar el comando de activación (inicialmente `!aa`), velocidad, tono, volumen, lectura del usuario y reglas de moderación.
+Kivoz es un estudio web en español que lee comentarios públicos de Kick y permite asignar sonidos a las recompensas/canjes de puntos de Kick. Incluye cuentas con acceso por contraseña, preferencias separadas por usuario, modo claro/oscuro y un panel privado para administrar usuarios y modelos de voz Piper. Permite configurar el comando de activación (inicialmente `!aa`), velocidad, tono, volumen, lectura del usuario y reglas de moderación. La integración TikTok LIVE se conserva como una plataforma adicional cuando está configurada.
 
 ## Uso
 
 Inicia sesión con tu cuenta y conecta Kick desde el panel. Solo las cuentas administradoras pueden ver y conectar la pestaña **TikTok LIVE**; los demás usuarios solo tienen acceso a Kick. Cada plataforma conserva su propio usuario/canal; ambas pueden permanecer conectadas y comparten la misma cola, filtros y salida de voz local. Usa **Probar voz** para comprobar el audio. Los comentarios con el comando seguido de un espacio y texto entran en la cola. **Guardar cambios** conserva las preferencias y asignaciones de voz en tu cuenta.
 
 Mantén la pestaña abierta y con sonido durante el directo. Para transmitir las voces, captura el audio del navegador en OBS. La síntesis se ejecuta en el dispositivo: las voces del sistema usan Web Speech API y las voces Piper usan ONNX/WASM en el navegador; el texto de los mensajes no se envía al servidor ni a un proveedor de síntesis. Los modelos Piper se almacenan en Netlify Blobs y se descargan al dispositivo que vaya a reproducirlos. Revisa la licencia de cada modelo antes de subirlo. **Voces Plus+** también muestra las voces `es-CL` instaladas localmente; no se incluyen imitaciones de personas reales.
+
+En la pestaña **Canjes**, conecta primero el canal de Kick y consulta sus recompensas públicas. Puedes habilitar los sonidos, subir hasta 20 archivos privados de hasta 5 MB por cuenta y seleccionar uno para cada recompensa. Las asignaciones se guardan con las preferencias y solo se reproducen los canjes reconocidos por el transporte Pusher confirmado; si Kick cambia o retira el evento público, la interfaz mantiene visibles el estado y los errores sin simular canjes.
 
 En **Voces** puedes asignar una voz por usuario, rol, suscriptor o donador/regalador. Los administradores pueden aplicar reglas a Kick, TikTok o ambas; las cuentas normales solo pueden crear reglas para Kick. El usuario específico tiene prioridad sobre los criterios generales. En TikTok se reconoce como donador a quien envía un regalo durante la sesión. En Kick solo se puede usar esa condición si el mensaje público incluye un distintivo de donador; la conexión pública actual no recibe eventos de donaciones de Kick.
 

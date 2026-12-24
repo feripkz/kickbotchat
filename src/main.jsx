@@ -1,12 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import Pusher from 'pusher-js';
-import { AudioLines, LayoutDashboard, Mic2, SlidersHorizontal, ListFilter, Radio, ArrowUpRight, ArrowRight, ChevronDown, ChevronRight, Check, CircleHelp, Play, Pause, SkipForward, Trash2, X, MessageSquare, Link2, ShieldCheck, Save, Settings2, Headphones, CheckCheck, LoaderCircle, Moon, Sun, LogOut, Users, UserPlus, Crown, Plus } from 'lucide-react';
+import { AudioLines, LayoutDashboard, Mic2, SlidersHorizontal, ListFilter, Radio, ArrowUpRight, ArrowRight, ChevronDown, ChevronRight, Check, CircleHelp, Play, Pause, SkipForward, Trash2, X, MessageSquare, Link2, ShieldCheck, Save, Settings2, Headphones, CheckCheck, LoaderCircle, Moon, Sun, LogOut, Users, UserPlus, Crown, Plus, Gift, RefreshCw, Upload } from 'lucide-react';
 import { createPiperVoiceProvider, isPiperVoice } from './piper-voices.js';
+import { findRewardMapping, normalizeRewardRedemption } from './reward-sounds.js';
 import './styles.css';
 
-const defaults = { channel: '', tiktokChannel: '', command: '!aa', voice: '', voiceRules: [], rate: 1, pitch: 1, volume: .8, readName: true, skipLinks: true, skipEmotes: true, cooldown: 3, maxLength: 200, blocked: '', audience: 'all' };
-const nav = [{ name: 'Panel general', icon: LayoutDashboard }, { name: 'Voces', icon: Mic2 }, { name: 'Reglas de lectura', icon: ListFilter }, { name: 'Actividad', icon: AudioLines }];
+const defaults = { channel: '', tiktokChannel: '', command: '!aa', voice: '', voiceRules: [], rewardSoundsEnabled: false, rewardMappings: [], rate: 1, pitch: 1, volume: .8, readName: true, skipLinks: true, skipEmotes: true, cooldown: 3, maxLength: 200, blocked: '', audience: 'all' };
+const nav = [{ name: 'Panel general', icon: LayoutDashboard }, { name: 'Canjes', icon: Gift }, { name: 'Voces', icon: Mic2 }, { name: 'Reglas de lectura', icon: ListFilter }, { name: 'Actividad', icon: AudioLines }];
 const time = () => new Date().toLocaleTimeString('es', { hour: '2-digit', minute: '2-digit' });
 const Range = ({ settings, patch, label, prop, min, max, step, unit = '×', display }) => <div className="range-field"><div><label htmlFor={prop}>{label}</label><span>{display || `${Number(settings[prop]).toFixed(1)}${unit}`}</span></div><input id={prop} type="range" min={min} max={max} step={step} value={settings[prop]} style={{ '--fill': `${(settings[prop] - min) / (max - min) * 100}%` }} onChange={e => patch(prop, +e.target.value)}/></div>;
 const Toggle = ({ settings, patch, label, detail, prop }) => <label className="toggle-row"><span><strong>{label}</strong>{detail && <small>{detail}</small>}</span><input type="checkbox" checked={settings[prop]} onChange={e => patch(prop, e.target.checked)}/><i aria-hidden="true"/></label>;
@@ -140,6 +141,14 @@ function Studio({ user, onLogout }) {
   const [voiceDeleting, setVoiceDeleting] = useState('');
   const piperModelInputRef = useRef(null);
   const piperConfigInputRef = useRef(null);
+  const [rewardRewards, setRewardRewards] = useState([]);
+  const [rewardLoading, setRewardLoading] = useState(false);
+  const [rewardAudioLibrary, setRewardAudioLibrary] = useState([]);
+  const [rewardAudioUploading, setRewardAudioUploading] = useState(false);
+  const [rewardRedemptions, setRewardRedemptions] = useState([]);
+  const rewardSeen = useRef(new Set());
+  const rewardPlaybackRef = useRef(null);
+  const rewardUploadInputRef = useRef(null);
   const [testText, setTestText] = useState('¡Hola, chat! ¿Todo listo para el directo?');
   const [ruleType, setRuleType] = useState('username');
   const [ruleValue, setRuleValue] = useState('');
@@ -193,6 +202,11 @@ function Studio({ user, onLogout }) {
       if (!response.ok) throw Error(data.error);
       setUploadedVoices(data.voices || []);
     }).catch(error => setError(error.message || 'No se pudieron cargar las voces compartidas.'));
+    fetch('/api/reward-audios').then(async response => {
+      const data = await response.json();
+      if (!response.ok) throw Error(data.error);
+      setRewardAudioLibrary(data.audios || []);
+    }).catch(error => setError(error.message || 'No se pudo cargar la biblioteca de sonidos.'));
     let loadVoices;
     if ('speechSynthesis' in window) {
       loadVoices = () => setVoices(window.speechSynthesis.getVoices());
@@ -211,6 +225,8 @@ function Studio({ user, onLogout }) {
       }
       if (piperAudioUrlRef.current) URL.revokeObjectURL(piperAudioUrlRef.current);
       piperEngineRef.current?.destroy();
+      rewardPlaybackRef.current?.pause();
+      rewardPlaybackRef.current = null;
       socket.current?.disconnect();
       tiktokSocket.current?.close();
       clearTimeout(connectionTimer.current);
@@ -239,6 +255,10 @@ function Studio({ user, onLogout }) {
       .finally(() => { if (active) setUsersLoading(false); });
     return () => { active = false; };
   }, [page, user.role]);
+  useEffect(() => {
+    if (page !== 'Canjes') return;
+    if (connectedChannels.kick) loadKickRewards(connectedChannels.kick);
+  }, [page, connectedChannels.kick]);
   const updateQueue = () => setQueue([...queueRef.current]);
   const getPiperEngine = async () => {
     if (!piperEngineRef.current) {
@@ -382,6 +402,102 @@ function Studio({ user, onLogout }) {
   };
   const setPlatformStatus = (platform, value) => setConnectionStates(states => ({ ...states, [platform]: value }));
   const setConnectedChannel = (platform, value) => setConnectedChannels(channels => ({ ...channels, [platform]: value }));
+  const loadKickRewards = async (slug = connectedChannels.kick || settings.channel.trim()) => {
+    if (!/^[a-zA-Z0-9_-]{1,60}$/.test(slug)) return;
+    setRewardLoading(true);
+    try {
+      const response = await fetch(`/api/channel/${encodeURIComponent(slug)}/rewards`);
+      const data = await response.json();
+      if (!response.ok) throw Error(data.error);
+      setRewardRewards(data.rewards || []);
+    } catch (rewardError) {
+      setRewardRewards([]);
+      setError(rewardError.message || 'No se pudieron cargar las recompensas de Kick.');
+    } finally {
+      setRewardLoading(false);
+    }
+  };
+  const uploadRewardAudio = async file => {
+    if (!file) return;
+    if (!file.type.startsWith('audio/') && !/\.(mp3|wav|ogg|m4a|aac|flac|webm)$/i.test(file.name)) {
+      setError('Selecciona un archivo de audio válido.');
+      return;
+    }
+    if (file.size < 1 || file.size > 5 * 1024 * 1024) {
+      setError('El sonido debe pesar entre 1 byte y 5 MB.');
+      return;
+    }
+    setRewardAudioUploading(true);
+    setError('');
+    try {
+      const startResponse = await fetch('/api/reward-audios', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: file.name.replace(/\.[^.]+$/, '').slice(0, 80), mime: file.type || 'application/octet-stream', size: file.size }),
+      });
+      const startData = await startResponse.json();
+      if (!startResponse.ok) throw Error(startData.error);
+      const uploadResponse = await fetch(`/api/reward-audios/${encodeURIComponent(startData.id)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': file.type || 'application/octet-stream' },
+        body: file,
+      });
+      const uploadData = await uploadResponse.json();
+      if (!uploadResponse.ok) throw Error(uploadData.error);
+      setRewardAudioLibrary(audios => [uploadData.audio, ...audios].slice(0, 20));
+      notice(`Se añadió ${uploadData.audio.name}.`);
+    } catch (uploadError) {
+      setError(uploadError.message || 'No se pudo subir el sonido.');
+    } finally {
+      setRewardAudioUploading(false);
+    }
+  };
+  const deleteRewardAudio = async audio => {
+    if (!window.confirm(`¿Eliminar el sonido ${audio.name}? Las recompensas asignadas dejarán de reproducirlo.`)) return;
+    try {
+      const response = await fetch(`/api/reward-audios/${encodeURIComponent(audio.id)}`, { method: 'DELETE' });
+      const data = await response.json();
+      if (!response.ok) throw Error(data.error);
+      setRewardAudioLibrary(audios => audios.filter(item => item.id !== audio.id));
+      patch('rewardMappings', (settings.rewardMappings || []).map(mapping => mapping.audioId === audio.id ? { ...mapping, audioId: '' } : mapping));
+      notice(`Se eliminó ${audio.name}.`);
+    } catch (deleteError) {
+      setError(deleteError.message || 'No se pudo eliminar el sonido.');
+    }
+  };
+  const assignRewardAudio = (reward, audioId) => {
+    const mappings = (settings.rewardMappings || []).filter(mapping => mapping.rewardId !== String(reward.id));
+    if (audioId) mappings.push({
+      rewardId: String(reward.id),
+      rewardTitle: reward.title,
+      audioId,
+    });
+    patch('rewardMappings', mappings.slice(-30));
+  };
+  const playRewardRedemption = redemption => {
+    const mapping = findRewardMapping(currentSettings.current.rewardMappings || [], redemption);
+    if (!currentSettings.current.rewardSoundsEnabled || !mapping?.audioId) return;
+    const audio = new Audio(`/api/reward-audios/${encodeURIComponent(mapping.audioId)}`);
+    audio.volume = .8;
+    rewardPlaybackRef.current?.pause();
+    rewardPlaybackRef.current = audio;
+    audio.onended = () => { if (rewardPlaybackRef.current === audio) rewardPlaybackRef.current = null; };
+    audio.onerror = () => {
+      if (rewardPlaybackRef.current === audio) rewardPlaybackRef.current = null;
+      setError('No se pudo reproducir el sonido asignado al canje. Comprueba el archivo y los permisos de audio.');
+    };
+    audio.play().catch(() => setError('El navegador bloqueó el sonido del canje. Permite la reproducción de audio y vuelve a conectar.'));
+  };
+  const handleRewardEvent = payload => {
+    const redemption = normalizeRewardRedemption(payload);
+    if (!redemption) return;
+    const key = redemption.redemptionId || `${redemption.id}:${redemption.title}:${JSON.stringify(payload).slice(0, 200)}`;
+    if (rewardSeen.current.has(key)) return;
+    rewardSeen.current.add(key);
+    if (rewardSeen.current.size > 1000) rewardSeen.current.delete(rewardSeen.current.values().next().value);
+    setRewardRedemptions(items => [{ ...redemption, time: time(), state: findRewardMapping(currentSettings.current.rewardMappings || [], redemption) ? 'Sonido asignado' : 'Sin sonido' }, ...items].slice(0, 100));
+    playRewardRedemption(redemption);
+  };
   const resetDonors = platform => {
     for (const donor of donors.current) if (donor.startsWith(`${platform}:`)) donors.current.delete(donor);
   };
@@ -399,6 +515,10 @@ function Studio({ user, onLogout }) {
       const unlock = new SpeechSynthesisUtterance('');
       window.speechSynthesis.speak(unlock);
     }
+    const rewardUnlock = new Audio();
+    rewardUnlock.muted = true;
+    const rewardUnlockPlay = rewardUnlock.play();
+    if (rewardUnlockPlay) rewardUnlockPlay.then(() => { rewardUnlock.pause(); rewardUnlock.src = ''; }).catch(() => {});
     if (uploadedVoices.length) primePiperAudio();
     const request = ++attempt.current;
     try {
@@ -430,6 +550,10 @@ function Studio({ user, onLogout }) {
       socket.current = client;
       const channel = client.subscribe(`chatrooms.${data.chatroomId}.v2`);
       channel.bind('App\\Events\\ChatMessageEvent', payload => { if (request === attempt.current) receive(payload, 'kick', { channel: data.slug }); });
+      channel.bind_global((eventName, payload) => {
+        if (request !== attempt.current || !currentSettings.current.rewardSoundsEnabled) return;
+        if (/reward|redemption/i.test(eventName)) handleRewardEvent(payload);
+      });
       channel.bind('pusher:subscription_succeeded', () => { if (request === attempt.current) { clearTimeout(connectionTimer.current); connectionTimer.current = null; setError(''); setPlatformStatus('kick', 'online'); setConnectedChannel('kick', data.slug); notice(`Conectado al chat de Kick: ${data.slug}`); } });
       channel.bind('pusher:subscription_error', () => fail('No se pudo suscribir al chat de Kick. Inténtalo de nuevo.'));
       client.connection.bind('state_change', ({ current }) => {
@@ -850,9 +974,26 @@ function Studio({ user, onLogout }) {
   const Rules = () => <><div className="rule-grid"><div className="field"><label htmlFor="audience">Quién puede usar el comando</label><select id="audience" value={settings.audience} onChange={e => patch('audience', e.target.value)}><option value="all">Todos los espectadores</option><option value="subscribers">Suscriptores y moderadores</option><option value="moderators">Solo moderadores y broadcaster</option></select></div><div className="field"><label htmlFor="cooldown">Espera por usuario</label><div className="unit-input"><input id="cooldown" type="number" min="0" max="60" value={settings.cooldown} onChange={e => patch('cooldown', +e.target.value)}/><span>segundos</span></div></div><div className="field"><label htmlFor="maxLength">Longitud máxima</label><div className="unit-input"><input id="maxLength" type="number" min="20" max="500" value={settings.maxLength} onChange={e => patch('maxLength', +e.target.value)}/><span>caracteres</span></div></div><div className="field"><label htmlFor="blocked">Palabras bloqueadas</label><input id="blocked" placeholder="Separa las palabras con comas" value={settings.blocked} onChange={e => patch('blocked', e.target.value)}/></div></div><Toggle settings={settings} patch={patch} label="Omitir mensajes con enlaces" detail="Evita que se lean URLs durante el directo." prop="skipLinks"/><Toggle settings={settings} patch={patch} label="Omitir emotes y stickers" detail="Lee solo el texto del comentario cuando la plataforma los incluye como etiquetas." prop="skipEmotes"/></>;
   const Activity = () => <div className="activity-list">{history.length ? history.map(m => <div className="activity-row" key={m.id}><div className="user-avatar">{m.user.slice(0,2).toUpperCase()}</div><div><strong>{m.user} <span className={`activity-platform ${m.platform || 'kick'}`}>{m.platform === 'tiktok' ? 'TikTok' : 'Kick'}</span><time>{m.time}</time></strong><p>{m.content}</p></div><span className={`message-state ${m.state === 'Leído' ? 'success' : ''}`}>{m.state}</span></div>) : <div className="empty"><MessageSquare size={28}/><strong>La conversación empieza aquí</strong><p>Conecta tu canal para ver los mensajes recibidos<br/>y saber cuáles pasan tus reglas de lectura.</p></div>}</div>;
 
+  const Rewards = () => <div className="rewards-layout">
+    <section className="card rewards-main">
+      <div className="card-heading"><div className="section-title"><Gift size={19}/><h2>Recompensas del canal</h2></div><button className="text-button" disabled={rewardLoading || !connectedChannels.kick} onClick={() => loadKickRewards()}>{rewardLoading ? <LoaderCircle className="spin" size={14}/> : <RefreshCw size={14}/>} Actualizar</button></div>
+      <Toggle settings={settings} patch={patch} prop="rewardSoundsEnabled" label="Habilitar sonidos de canje" detail="Reproduce un audio local cuando Kick confirma una recompensa."/>
+      <div className="reward-upload-bar"><div><strong>Biblioteca de sonidos</strong><small>{rewardAudioLibrary.length} de 20 archivos privados</small></div><input ref={rewardUploadInputRef} className="visually-hidden" type="file" accept="audio/*,.mp3,.wav,.ogg,.m4a,.aac,.flac,.webm" onChange={event => { uploadRewardAudio(event.target.files?.[0]); event.target.value = ''; }}/><button className="button secondary" disabled={rewardAudioUploading} onClick={() => rewardUploadInputRef.current?.click()}>{rewardAudioUploading ? <LoaderCircle className="spin" size={15}/> : <Upload size={15}/>} Subir sonido</button></div>
+      {rewardAudioLibrary.length > 0 && <div className="reward-audio-list">{rewardAudioLibrary.map(audio => <div className="reward-audio-row" key={audio.id}><span className="reward-audio-icon"><AudioLines size={15}/></span><div><strong>{audio.name}</strong><small>{(audio.size / 1024).toFixed(0)} KB</small></div><button className="icon-button" aria-label={`Previsualizar ${audio.name}`} onClick={() => { const previewAudio = new Audio(`/api/reward-audios/${encodeURIComponent(audio.id)}`); previewAudio.volume = currentSettings.current.volume; previewAudio.play().catch(() => setError('No se pudo previsualizar el sonido.')); }}><Play size={15}/></button><button className="icon-button danger-action" aria-label={`Eliminar ${audio.name}`} onClick={() => deleteRewardAudio(audio)}><Trash2 size={15}/></button></div>)}</div>}
+      {!connectedChannels.kick && <div className="empty reward-empty"><Link2 size={25}/><strong>Conecta el canal primero</strong><p>Las recompensas se obtienen del canal público de Kick.<br/>La función requiere que el chat también esté conectado.</p></div>}
+      {connectedChannels.kick && rewardLoading && <div className="reward-loading"><LoaderCircle className="spin" size={18}/> Consultando recompensas…</div>}
+      {connectedChannels.kick && !rewardLoading && rewardRewards.length === 0 && <div className="empty reward-empty"><Gift size={25}/><strong>No hay recompensas visibles</strong><p>Kick puede no publicar recompensas por este endpoint público,<br/>o el canal todavía no tiene recompensas configuradas.</p></div>}
+      {rewardRewards.length > 0 && <div className="reward-grid">{rewardRewards.map(reward => {
+        const mapping = (settings.rewardMappings || []).find(item => item.rewardId === String(reward.id));
+        return <article className="reward-card" key={reward.id}><div className="reward-card-head"><span className="reward-gift"><Gift size={18}/></span><div><strong>{reward.title}</strong><small>{reward.cost ? `${reward.cost.toLocaleString('es')} puntos` : 'Costo no informado'}</small></div></div><div className="field"><label htmlFor={`reward-audio-${reward.id}`}>Sonido asignado</label><select id={`reward-audio-${reward.id}`} value={mapping?.audioId || ''} onChange={event => assignRewardAudio(reward, event.target.value)}><option value="">Sin sonido</option>{rewardAudioLibrary.map(audio => <option key={audio.id} value={audio.id}>{audio.name}</option>)}</select></div></article>;
+      })}</div>}
+    </section>
+    <section className="card reward-events"><div className="card-heading"><div className="section-title"><Radio size={19}/><h2>Canjes recibidos</h2></div><span className="tag">{rewardRedemptions.length} SESIÓN</span></div><p className="muted">Solo aparece actividad que el transporte público confirme. Kivoz no simula canjes ni añade pruebas falsas.</p>{rewardRedemptions.length ? <div className="reward-event-list">{rewardRedemptions.map((item, index) => <div className="reward-event" key={`${item.redemptionId || item.id || item.title}-${index}`}><span className="reward-gift"><Gift size={16}/></span><div><strong>{item.title || 'Recompensa de Kick'}</strong><small>{item.time} · {item.state}</small></div></div>)}</div> : <div className="empty reward-empty"><Radio size={25}/><strong>Esperando el próximo canje</strong><p>Los canjes confirmados por Pusher aparecerán aquí<br/>y reproducirán el sonido asignado.</p></div>}</section>
+  </div>;
+
   return <div className="app-shell"><aside className="sidebar"><a className="brand" href="/" aria-label="Kivoz, inicio"><span className="brand-mark">k<span/></span>kivoz<span className="brand-dot">.</span></a><div className="workspace"><div className="workspace-icon"><Radio size={19}/></div><div><strong>Mi estudio</strong><span>Tu espacio de streaming</span></div><ChevronDown size={14}/></div><span className="nav-label">TU ESTUDIO</span><nav>{nav.map(({ name, icon: Icon }) => <button key={name} aria-label={name} title={name} aria-current={page === name ? 'page' : undefined} className={page === name ? 'active' : ''} onClick={() => setPage(name)}><Icon size={19}/>{name}{name === 'Panel general' && <span className="nav-dot"/>}</button>)}</nav><div className="sidebar-bottom"><div className="tip-card"><span className="tip-icon"><Headphones size={20}/></span><strong>Tu comunidad, en voz alta.</strong><p>Tú haces el directo.<br/>Nosotros ponemos la voz.</p><button onClick={() => setHelp(true)}>Cómo funciona <ArrowUpRight size={15}/></button></div><button aria-label="Configuración" title="Configuración" className={page === 'Configuración' ? 'side-action active' : 'side-action'} onClick={() => setPage('Configuración')}><Settings2 size={18}/>Configuración</button><button aria-label="Ayuda y primeros pasos" title="Ayuda y primeros pasos" className="side-action" onClick={() => setHelp(true)}><CircleHelp size={18}/>Ayuda y primeros pasos<ArrowUpRight size={14}/></button><div className="sidebar-footer"><span className="tiny-brand">K</span><span>Hecho para tu próximo directo</span></div></div></aside>
   <div className="main-wrap"><header className="topbar"><div><span className="breadcrumb-home">Mi estudio</span><ChevronRight size={13}/><span>{page}</span></div><div className="topbar-right"><span className="version">ESTUDIO v1.0</span><span className={`connection-badge ${status === 'online' ? 'online' : ''}`}><i/>{status === 'online' ? 'Canal conectado' : status === 'connecting' ? 'Conectando…' : 'Sin conexión'}</span><button className="profile" onClick={() => setPage('Configuración')} aria-label="Configuración del estudio">ME</button></div></header>
-  <main><section className="page-heading"><div><div className="eyebrow"><span/> TU ASISTENTE DE DIRECTO</div><h1>{page === 'Panel general' ? <>Tu chat tiene <span>voz.</span></> : page === 'Voces' ? <>Una voz muy <span>tuya.</span></> : page === 'Reglas de lectura' ? <>Tú pones las <span>reglas.</span></> : page === 'Actividad' ? <>El pulso de tu <span>chat.</span></> : <>Todo a tu <span>manera.</span></>}</h1><p>{page === 'Panel general' ? 'Conecta tu canal, elige una voz y deja que tu comunidad se escuche.' : page === 'Voces' ? 'Elige entre las voces del dispositivo y los modelos compartidos.' : page === 'Reglas de lectura' ? 'Decide qué se lee y mantén el control de tu directo.' : page === 'Actividad' ? 'Todos los mensajes y sus estados, durante esta sesión.' : 'Personaliza la conexión y guarda tus preferencias para el próximo directo.'}</p></div><button aria-label="Guardar cambios" title="Guardar cambios" className="button secondary save-button" disabled={saving || !loaded} onClick={save}>{saving ? <LoaderCircle className="spin" size={16}/> : <Save size={16}/>} {saving ? 'Guardando…' : 'Guardar cambios'}{dirty && <i className="unsaved-dot"/>}</button></section>
+  <main><section className="page-heading"><div><div className="eyebrow"><span/> TU ASISTENTE DE DIRECTO</div><h1>{page === 'Panel general' ? <>Tu chat tiene <span>voz.</span></> : page === 'Canjes' ? <>Cada recompensa, <span>con efecto.</span></> : page === 'Voces' ? <>Una voz muy <span>tuya.</span></> : page === 'Reglas de lectura' ? <>Tú pones las <span>reglas.</span></> : page === 'Actividad' ? <>El pulso de tu <span>chat.</span></> : <>Todo a tu <span>manera.</span></>}</h1><p>{page === 'Panel general' ? 'Conecta tu canal, elige una voz y deja que tu comunidad se escuche.' : page === 'Canjes' ? 'Consulta las recompensas de Kick y asigna un sonido a cada una.' : page === 'Voces' ? 'Elige entre las voces del dispositivo y los modelos compartidos.' : page === 'Reglas de lectura' ? 'Decide qué se lee y mantén el control de tu directo.' : page === 'Actividad' ? 'Todos los mensajes y sus estados, durante esta sesión.' : 'Personaliza la conexión y guarda tus preferencias para el próximo directo.'}</p></div><button aria-label="Guardar cambios" title="Guardar cambios" className="button secondary save-button" disabled={saving || !loaded} onClick={save}>{saving ? <LoaderCircle className="spin" size={16}/> : <Save size={16}/>} {saving ? 'Guardando…' : 'Guardar cambios'}{dirty && <i className="unsaved-dot"/>}</button></section>
   {error && <div className="error" role="alert"><CircleHelp size={17}/><span>{error}</span><button aria-label="Cerrar aviso" onClick={() => setError('')}><X size={16}/></button></div>}
   {(page === 'Panel general' || page === 'Configuración') && <>
     <div className="platform-tabs" role="tablist" aria-label="Plataforma del chat">
@@ -865,6 +1006,7 @@ function Studio({ user, onLogout }) {
   <section className="card command-panel"><div className="card-heading"><div className="section-title"><span className="section-icon"><SlidersHorizontal size={18}/></span><h2>A tu manera</h2></div><span className="step-label">01 / AJUSTES</span></div><div className="field command-field"><label htmlFor="command">Comando de activación <span>PERSONALIZABLE</span></label><div className="command-input"><span>⌘</span><input id="command" value={settings.command} maxLength={20} onChange={e => patch('command', e.target.value.replace(/\s/g, ''))}/><span className="key-label">COMANDO</span></div><small>Solo se leen los mensajes que empiecen con este comando.</small></div><div className="chat-example"><span className="example-label">ASÍ LO USA TU CHAT</span><div><span className="example-user">tu_comunidad</span><p><b>{settings.command || '!aa'}</b> ¡Hola, streamer!</p></div></div><Toggle settings={settings} patch={patch} label="Leer nombre de usuario" detail="Antes de cada mensaje" prop="readName"/><button className="rules-link" onClick={() => setPage('Reglas de lectura')}><ShieldCheck size={16}/>Filtros y reglas de lectura<ArrowRight size={16}/></button></section></div>
   <div className="session-summary"><span><span className="session-dot"/> ESTA SESIÓN</span><div><MessageSquare size={15}/><strong>{readCount}</strong> mensajes leídos</div><div><ListFilter size={15}/><strong>{filtered}</strong> filtrados</div><div><AudioLines size={15}/><strong>{queue.length}</strong> en cola</div><span className="summary-note">Tu directo, bajo control.</span></div>
   <section className="card queue-panel"><div className="card-heading"><div className="section-title"><span className="section-icon"><AudioLines size={18}/></span><h2>Cola de lectura</h2><span className="count-badge">{queue.length}</span></div><div className="queue-actions"><button aria-label={paused ? 'Reanudar lectura' : 'Pausar lectura'} onClick={togglePause} className={paused ? 'is-paused' : ''}>{paused ? <Play size={14}/> : <Pause size={14}/>}<span>{paused ? 'Reanudar' : 'Pausar'}</span></button><button aria-label="Vaciar cola" onClick={clear} disabled={!queue.length}><Trash2 size={14}/><span>Vaciar cola</span></button></div></div><div className={`now-playing ${speaking && !paused ? 'playing' : ''}`}><div className="waveform">{Array.from({ length: 21 },(_,i) => <i key={i} style={{ '--h': `${8 + ((i * 13 + 11) % 30)}px`, '--delay': `${i * .06}s` }}/>)}</div><div className="playing-copy"><span>{speaking ? paused ? 'LECTURA EN PAUSA' : 'LEYENDO AHORA' : 'TODO LISTO PARA ESCUCHAR'}</span><strong>{speaking ? speaking.text : 'El próximo mensaje tiene la palabra.'}</strong><small>{speaking ? speaking.user : `Los mensajes con ${settings.command || '!aa'} aparecen aquí al conectar tu canal.`}</small></div><button className="skip-button" disabled={!speaking} aria-label="Saltar mensaje actual" onClick={skip}><SkipForward size={19}/></button></div>{queue.length > 0 && <div className="queued-messages">{queue.slice(0,5).map((m,i) => <div key={m.id}><span>{String(i + 1).padStart(2,'0')}</span><strong>{m.user}</strong><p>{m.text}</p><button aria-label={`Eliminar mensaje de ${m.user}`} onClick={() => { queueRef.current = queueRef.current.filter(x => x.id !== m.id); updateQueue(); setHistory(h => h.map(x => x.id === m.id ? { ...x, state: 'Eliminado' } : x)); }}><X size={15}/></button></div>)}{queue.length > 5 && <small>Y {queue.length - 5} mensajes más…</small>}</div>}<div className="queue-bottom"><span><ShieldCheck size={13}/> Filtrado antes de llegar a tus oídos</span><button onClick={() => setPage('Actividad')}>Ver actividad <ArrowRight size={13}/></button></div></section></>}
+  {page === 'Canjes' && <Rewards/>}
   {page === 'Voces' && <>
     <section className="card standalone"><div className="card-heading"><div className="section-title"><Mic2 size={19}/><h2>Biblioteca de voces</h2></div><span className="tag">{voices.length} DISPONIBLES</span></div><p className="muted">Las voces del navegador y los modelos Piper se procesan localmente y están disponibles para Kick y TikTok.</p><input className="search" placeholder="Buscar por nombre o idioma…" aria-label="Buscar voces" value={search} onChange={e => setSearch(e.target.value)}/><div className="voice-library">{voices.filter(v => `${v.name} ${v.lang}`.toLowerCase().includes(search.toLowerCase())).map((v,i) => <VoiceCard selectedVoice={selectedVoice} patch={patch} key={v.voiceURI} voice={v} index={i}/>)}</div>{!voices.length && <p className="muted">No se han detectado voces. Instala una voz en tu dispositivo o solicita al administrador un modelo Piper.</p>}<div className="sliders"><Range settings={settings} patch={patch} label="Velocidad" prop="rate" min={.5} max={2} step={.1}/><Range settings={settings} patch={patch} label="Tono" prop="pitch" min={.5} max={2} step={.1}/><Range settings={settings} patch={patch} label="Volumen" prop="volume" min={0} max={1} step={.05} display={`${Math.round(settings.volume * 100)}%`}/></div><div className="voice-test"><input aria-label="Texto para probar voz" value={testText} maxLength={300} onChange={e => setTestText(e.target.value)}/><button onClick={preview}><Play size={14}/>Probar voz</button></div></section>
     <section className="card standalone voice-plus-panel"><div className="card-heading"><div className="section-title"><span className="plus-mark"><Plus size={15}/></span><h2>Voces Plus+</h2></div><span className="tag">CHILE · es-CL</span></div><p className="muted">Voces en español chileno que ya están instaladas en este dispositivo. Los estilos aplican ritmo y tono a tu voz seleccionada; no son clones de voces reales.</p><div className="voice-presets">{[{ name: 'Locución chilena', rate: 1, pitch: 1 }, { name: 'Meme rápido', rate: 1.35, pitch: 1.15 }, { name: 'Narración dramática', rate: .82, pitch: .88 }].map(preset => <button key={preset.name} className="voice-preset" onClick={() => applyVoicePreset(preset)}><strong>{preset.name}</strong><small>{chileanVoices.length ? 'Usa una voz es-CL disponible' : 'Usa una voz en español disponible'}</small></button>)}</div>{chileanVoices.length ? <div className="voice-library">{chileanVoices.map((voice,index) => <VoiceCard selectedVoice={selectedVoice} patch={patch} key={voice.voiceURI} voice={voice} index={index}/>)}</div> : <div className="info-box"><AudioLines size={19}/><p>Este navegador no informa voces `es-CL` instaladas. Revisa las opciones de voz de tu sistema y vuelve a cargar la página; la disponibilidad depende del dispositivo.</p></div>}<p className="voice-licensing-note">No se incluyen clones ni imitaciones de famosos o personas reales.</p></section>

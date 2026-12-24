@@ -21,12 +21,16 @@ const VOICE_MODEL_LIMIT = 120 * 1024 * 1024;
 const VOICE_STORAGE_LIMIT = 500 * 1024 * 1024;
 const VOICE_CONFIG_LIMIT = 2 * 1024 * 1024;
 const VOICE_CHUNK_SIZE = 4 * 1024 * 1024;
+const REWARD_AUDIO_LIMIT = 5 * 1024 * 1024;
+const REWARD_AUDIO_COUNT_LIMIT = 20;
 const DEFAULT_SETTINGS = {
   channel: '',
   tiktokChannel: '',
   command: '!aa',
   voice: '',
   voiceRules: [],
+  rewardSoundsEnabled: false,
+  rewardMappings: [],
   rate: 1,
   pitch: 1,
   volume: 0.8,
@@ -131,6 +135,7 @@ const validUsername = value => typeof value === 'string' && /^[a-zA-Z0-9._-]{3,3
 const validPassword = value => typeof value === 'string' && value.length >= 12 && value.length <= 128;
 const publicUser = ({ id, username, role }) => ({ id, username, role });
 const piperStore = () => getStore({ name: 'kivoz-piper-voices', consistency: 'strong' });
+const rewardAudioStore = () => getStore({ name: 'kivoz-reward-audios', consistency: 'strong' });
 const voicePrefix = id => `voices/${id}`;
 const validVoiceId = id => /^[a-f0-9-]{36}$/i.test(id);
 const expectedChunkSize = (size, index) => Math.min(VOICE_CHUNK_SIZE, size - index * VOICE_CHUNK_SIZE);
@@ -265,6 +270,11 @@ app.get('/api/settings', requireAuth, async (req, res) => {
 
 app.put('/api/settings', requireAuth, async (req, res) => {
   const s = req.body;
+  const validRewardMapping = mapping => mapping && typeof mapping.rewardId === 'string'
+    && /^[a-zA-Z0-9_-]{1,100}$/.test(mapping.rewardId)
+    && typeof mapping.rewardTitle === 'string' && mapping.rewardTitle.length <= 120
+    && typeof mapping.audioId === 'string'
+    && (/^[a-f0-9-]{36}$/i.test(mapping.audioId) || mapping.audioId === '');
   const validVoiceRule = rule => rule && typeof rule.id === 'string' && rule.id.length <= 36
     && ['username', 'role', 'subscriber', 'donor'].includes(rule.type)
     && ['all', 'kick', 'tiktok'].includes(rule.platform)
@@ -274,11 +284,11 @@ app.put('/api/settings', requireAuth, async (req, res) => {
       : rule.type === 'role'
         ? ['moderator', 'broadcaster'].includes(rule.value)
         : rule.value === '');
-  if (!s || typeof s.channel !== 'string' || !/^[a-zA-Z0-9_-]{0,60}$/.test(s.channel) || typeof s.tiktokChannel !== 'string' || !/^[a-zA-Z0-9._]{0,24}$/.test(s.tiktokChannel) || typeof s.command !== 'string' || !/^\S{1,20}$/.test(s.command) || typeof s.voice !== 'string' || s.voice.length > 300 || !Array.isArray(s.voiceRules) || s.voiceRules.length > 30 || !s.voiceRules.every(validVoiceRule) || typeof s.blocked !== 'string' || s.blocked.length > 2000 || !['all', 'subscribers', 'moderators'].includes(s.audience) || !['rate', 'pitch', 'volume', 'cooldown', 'maxLength'].every(k => Number.isFinite(s[k])) || s.rate < 0.5 || s.rate > 2 || s.pitch < 0.5 || s.pitch > 2 || s.volume < 0 || s.volume > 1 || s.cooldown < 0 || s.cooldown > 60 || s.maxLength < 20 || s.maxLength > 500 || !['dark', 'light'].includes(s.theme)) {
+  if (!s || typeof s.channel !== 'string' || !/^[a-zA-Z0-9_-]{0,60}$/.test(s.channel) || typeof s.tiktokChannel !== 'string' || !/^[a-zA-Z0-9._]{0,24}$/.test(s.tiktokChannel) || typeof s.command !== 'string' || !/^\S{1,20}$/.test(s.command) || typeof s.voice !== 'string' || s.voice.length > 300 || !Array.isArray(s.voiceRules) || s.voiceRules.length > 30 || !s.voiceRules.every(validVoiceRule) || !Array.isArray(s.rewardMappings) || s.rewardMappings.length > 30 || !s.rewardMappings.every(validRewardMapping) || typeof s.blocked !== 'string' || s.blocked.length > 2000 || !['all', 'subscribers', 'moderators'].includes(s.audience) || !['rate', 'pitch', 'volume', 'cooldown', 'maxLength'].every(k => Number.isFinite(s[k])) || s.rate < 0.5 || s.rate > 2 || s.pitch < 0.5 || s.pitch > 2 || s.volume < 0 || s.volume > 1 || s.cooldown < 0 || s.cooldown > 60 || s.maxLength < 20 || s.maxLength > 500 || !['dark', 'light'].includes(s.theme)) {
     return res.status(400).json({ error: 'Revisa los ajustes e inténtalo de nuevo.' });
   }
   const settings = Object.fromEntries(Object.keys(DEFAULT_SETTINGS).map(key => [key, s[key]]));
-  for (const key of ['readName', 'skipLinks', 'skipEmotes']) settings[key] = Boolean(s[key]);
+  for (const key of ['readName', 'skipLinks', 'skipEmotes', 'rewardSoundsEnabled']) settings[key] = Boolean(s[key]);
   try {
     await db.insert(userPreferences).values({
       userId: req.user.id,
@@ -499,6 +509,108 @@ app.delete('/api/admin/voices/:id', requireAuth, requireAdmin, async (req, res) 
   }
 });
 
+app.get('/api/reward-audios', requireAuth, async (req, res) => {
+  try {
+    const store = rewardAudioStore();
+    const prefix = `users/${req.user.id}/`;
+    const { blobs = [] } = await store.list({ prefix });
+    const manifests = blobs.filter(blob => blob.key.endsWith('/manifest.json'));
+    const audios = (await Promise.all(manifests.map(blob => store.get(blob.key, { type: 'json' }))))
+      .filter(audio => audio?.id)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .map(({ id, name, mime, size, createdAt }) => ({ id, name, mime, size, createdAt }));
+    res.json({ audios });
+  } catch {
+    res.status(503).json({ error: 'No se pudo cargar la biblioteca de sonidos.' });
+  }
+});
+
+app.post('/api/reward-audios', requireAuth, async (req, res) => {
+  const { name, mime, size } = req.body || {};
+  if (typeof name !== 'string' || !name.trim() || name.trim().length > 80
+    || typeof mime !== 'string' || mime.length > 100
+    || !Number.isSafeInteger(size) || size < 1 || size > REWARD_AUDIO_LIMIT) {
+    return res.status(400).json({ error: 'El nombre o el tamaño del sonido no son válidos. El límite es 5 MB.' });
+  }
+  try {
+    const store = rewardAudioStore();
+    const prefix = `users/${req.user.id}/`;
+    const { blobs = [] } = await store.list({ prefix });
+    const manifestCount = blobs.filter(blob => blob.key.endsWith('/manifest.json')).length;
+    if (manifestCount >= REWARD_AUDIO_COUNT_LIMIT) {
+      return res.status(409).json({ error: 'Se alcanzó el límite de 20 sonidos. Elimina uno antes de subir otro.' });
+    }
+    const id = randomUUID();
+    await store.setJSON(`${prefix}${id}/pending.json`, {
+      id,
+      name: name.trim(),
+      mime,
+      size,
+      createdAt: new Date().toISOString(),
+    }, { onlyIfNew: true });
+    res.status(201).json({ id });
+  } catch {
+    res.status(503).json({ error: 'No se pudo iniciar la carga del sonido.' });
+  }
+});
+
+app.put('/api/reward-audios/:id', requireAuth,
+  express.raw({ type: () => true, limit: REWARD_AUDIO_LIMIT }),
+  async (req, res) => {
+    if (!validVoiceId(req.params.id) || !Buffer.isBuffer(req.body) || req.body.length < 1) {
+      return res.status(400).json({ error: 'El archivo de sonido no es válido.' });
+    }
+    try {
+      const store = rewardAudioStore();
+      const prefix = `users/${req.user.id}/${req.params.id}`;
+      const pending = await store.get(`${prefix}/pending.json`, { type: 'json' });
+      if (!pending) return res.status(404).json({ error: 'No se encontró una carga pendiente de sonido.' });
+      if (req.body.length !== pending.size) return res.status(400).json({ error: 'El tamaño del sonido no coincide con la carga iniciada.' });
+      const mime = String(req.headers['content-type'] || pending.mime).split(';')[0].slice(0, 100);
+      if (!mime.startsWith('audio/') && mime !== 'application/octet-stream') {
+        return res.status(400).json({ error: 'El archivo debe ser audio.' });
+      }
+      await store.set(`${prefix}/audio.bin`, req.body);
+      await store.setJSON(`${prefix}/manifest.json`, { ...pending, mime });
+      await store.delete(`${prefix}/pending.json`);
+      res.status(201).json({ audio: { id: pending.id, name: pending.name, mime, size: pending.size, createdAt: pending.createdAt } });
+    } catch {
+      res.status(503).json({ error: 'No se pudo guardar el sonido.' });
+    }
+  });
+
+app.get('/api/reward-audios/:id', requireAuth, async (req, res) => {
+  if (!validVoiceId(req.params.id)) return res.status(400).json({ error: 'El sonido indicado no es válido.' });
+  try {
+    const store = rewardAudioStore();
+    const prefix = `users/${req.user.id}/${req.params.id}`;
+    const manifest = await store.get(`${prefix}/manifest.json`, { type: 'json' });
+    const audio = await store.get(`${prefix}/audio.bin`, { type: 'arrayBuffer' });
+    if (!manifest || !audio) return res.status(404).json({ error: 'No se encontró ese sonido.' });
+    res.set('Content-Type', manifest.mime?.startsWith('audio/') ? manifest.mime : 'application/octet-stream');
+    res.set('Cache-Control', 'private, max-age=3600');
+    res.send(Buffer.from(audio));
+  } catch {
+    res.status(503).json({ error: 'No se pudo reproducir el sonido.' });
+  }
+});
+
+app.delete('/api/reward-audios/:id', requireAuth, async (req, res) => {
+  if (!validVoiceId(req.params.id)) return res.status(400).json({ error: 'El sonido indicado no es válido.' });
+  try {
+    const store = rewardAudioStore();
+    const prefix = `users/${req.user.id}/${req.params.id}`;
+    const manifest = await store.get(`${prefix}/manifest.json`, { type: 'json' });
+    const pending = await store.get(`${prefix}/pending.json`, { type: 'json' });
+    if (!manifest && !pending) return res.status(404).json({ error: 'No se encontró ese sonido.' });
+    const { blobs = [] } = await store.list({ prefix: `${prefix}/` });
+    await Promise.all(blobs.map(blob => store.delete(blob.key)));
+    res.json({ ok: true });
+  } catch {
+    res.status(503).json({ error: 'No se pudo eliminar el sonido.' });
+  }
+});
+
 app.post('/api/tiktok/connect-token', requireAuth, requireAdmin, async (req, res) => {
   const secret = process.env.KIVOZ_TIKTOK_SERVICE_SECRET;
   if (typeof secret !== 'string' || secret.length < 32) {
@@ -556,6 +668,35 @@ app.delete('/api/admin/users/:id', requireAuth, requireAdmin, async (req, res) =
     res.json({ ok: true });
   } catch {
     res.status(503).json({ error: 'No se pudo eliminar el usuario.' });
+  }
+});
+
+app.get('/api/channel/:slug/rewards', requireAuth, async (req, res) => {
+  const { slug } = req.params;
+  if (!/^[a-zA-Z0-9_-]{1,60}$/.test(slug)) return res.status(400).json({ error: 'Introduce un nombre de canal de Kick válido.' });
+  try {
+    const response = await fetch(`https://kick.com/api/v2/channels/${encodeURIComponent(slug)}/rewards`, {
+      headers: { Accept: 'application/json', 'User-Agent': 'Mozilla/5.0 (compatible; Kivoz/1.0)' },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!response.ok) {
+      if (response.status === 404) return res.status(404).json({ error: 'Kick no publicó recompensas para este canal o cambió su endpoint público.' });
+      return res.status(502).json({ error: 'Kick no permitió consultar las recompensas en este momento.' });
+    }
+    const data = await response.json();
+    const source = Array.isArray(data) ? data
+      : Array.isArray(data?.rewards) ? data.rewards
+      : Array.isArray(data?.data) ? data.data
+      : [];
+    const rewards = source.map(reward => ({
+      id: String(reward.id ?? reward.reward_id ?? reward.rewardId ?? ''),
+      title: String(reward.title ?? reward.name ?? reward.reward_title ?? reward.rewardTitle ?? '').trim(),
+      cost: Number.isSafeInteger(reward.cost) ? reward.cost : null,
+      icon: typeof reward.icon === 'string' ? reward.icon : null,
+    })).filter(reward => reward.id && reward.title).filter((reward, index, all) => all.findIndex(item => item.id === reward.id) === index);
+    res.json({ rewards, source: 'kick-public' });
+  } catch {
+    res.status(502).json({ error: 'No se pudieron consultar las recompensas públicas de Kick.' });
   }
 });
 
