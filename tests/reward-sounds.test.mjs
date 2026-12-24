@@ -35,7 +35,6 @@ test('usa el título sin distinguir mayúsculas cuando falta el identificador', 
 test('rechaza eventos sin recompensa reconocible', () => {
   assert.equal(normalizeRewardRedemption({ message: 'evento desconocido' }), null);
 });
-
 test('normaliza payloads anidados con claves snake_case', () => {
   assert.deepEqual(normalizeRewardRedemption({
     data: {
