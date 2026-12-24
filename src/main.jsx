@@ -148,6 +148,8 @@ function Studio({ user, onLogout }) {
   const [rewardRedemptions, setRewardRedemptions] = useState([]);
   const rewardSeen = useRef(new Set());
   const rewardPlaybackRef = useRef(null);
+  const rewardAudioContextRef = useRef(null);
+  const rewardAudioSourceRef = useRef(null);
   const rewardUploadInputRef = useRef(null);
   const [testText, setTestText] = useState('¡Hola, chat! ¿Todo listo para el directo?');
   const [ruleType, setRuleType] = useState('username');
@@ -227,6 +229,10 @@ function Studio({ user, onLogout }) {
       piperEngineRef.current?.destroy();
       rewardPlaybackRef.current?.pause();
       rewardPlaybackRef.current = null;
+      rewardAudioSourceRef.current?.stop();
+      rewardAudioSourceRef.current = null;
+      rewardAudioContextRef.current?.close();
+      rewardAudioContextRef.current = null;
       socket.current?.disconnect();
       tiktokSocket.current?.close();
       clearTimeout(connectionTimer.current);
@@ -362,6 +368,8 @@ function Studio({ user, onLogout }) {
     utteranceRef.current = utterance;
     utterance.onend = () => finishItem(item, true, { utterance });
     utterance.onerror = () => finishItem(item, false, { utterance });
+    window.speechSynthesis.cancel();
+    window.speechSynthesis.resume();
     window.speechSynthesis.speak(utterance);
   };
   const enqueue = item => {
@@ -474,19 +482,55 @@ function Studio({ user, onLogout }) {
     });
     patch('rewardMappings', mappings.slice(-30));
   };
-  const playRewardRedemption = redemption => {
+  const unlockRewardAudio = async () => {
+    try {
+      const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+      if (!AudioContextClass) return;
+      if (!rewardAudioContextRef.current || rewardAudioContextRef.current.state === 'closed') {
+        rewardAudioContextRef.current = new AudioContextClass();
+      }
+      if (rewardAudioContextRef.current.state === 'suspended') await rewardAudioContextRef.current.resume();
+      const context = rewardAudioContextRef.current;
+      const oscillator = context.createOscillator();
+      const gain = context.createGain();
+      gain.gain.value = 0;
+      oscillator.connect(gain);
+      gain.connect(context.destination);
+      oscillator.start();
+      oscillator.stop(context.currentTime + 0.01);
+    } catch {
+      setError('El navegador no pudo habilitar el audio de canjes. Permite el sonido y vuelve a conectar.');
+    }
+  };
+  const playRewardRedemption = async redemption => {
     const mapping = findRewardMapping(currentSettings.current.rewardMappings || [], redemption);
     if (!currentSettings.current.rewardSoundsEnabled || !mapping?.audioId) return;
-    const audio = new Audio(`/api/reward-audios/${encodeURIComponent(mapping.audioId)}`);
-    audio.volume = .8;
-    rewardPlaybackRef.current?.pause();
-    rewardPlaybackRef.current = audio;
-    audio.onended = () => { if (rewardPlaybackRef.current === audio) rewardPlaybackRef.current = null; };
-    audio.onerror = () => {
-      if (rewardPlaybackRef.current === audio) rewardPlaybackRef.current = null;
-      setError('No se pudo reproducir el sonido asignado al canje. Comprueba el archivo y los permisos de audio.');
-    };
-    audio.play().catch(() => setError('El navegador bloqueó el sonido del canje. Permite la reproducción de audio y vuelve a conectar.'));
+    try {
+      const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+      if (!AudioContextClass) throw Error('Este navegador no admite reproducción Web Audio.');
+      if (!rewardAudioContextRef.current || rewardAudioContextRef.current.state === 'closed') {
+        rewardAudioContextRef.current = new AudioContextClass();
+      }
+      const context = rewardAudioContextRef.current;
+      if (context.state === 'suspended') await context.resume();
+      const response = await fetch(`/api/reward-audios/${encodeURIComponent(mapping.audioId)}`);
+      if (!response.ok) throw Error('El archivo asignado ya no está disponible.');
+      const buffer = await context.decodeAudioData(await response.arrayBuffer());
+      rewardAudioSourceRef.current?.stop();
+      const source = context.createBufferSource();
+      const gain = context.createGain();
+      gain.gain.value = 1;
+      source.buffer = buffer;
+      source.connect(gain);
+      gain.connect(context.destination);
+      rewardAudioSourceRef.current = source;
+      source.onended = () => {
+        if (rewardAudioSourceRef.current === source) rewardAudioSourceRef.current = null;
+      };
+      source.start();
+    } catch (playError) {
+      setError(playError.message || 'No se pudo reproducir el sonido asignado al canje.');
+    }
   };
   const handleRewardEvent = payload => {
     const redemption = normalizeRewardRedemption(payload);
@@ -515,10 +559,7 @@ function Studio({ user, onLogout }) {
       const unlock = new SpeechSynthesisUtterance('');
       window.speechSynthesis.speak(unlock);
     }
-    const rewardUnlock = new Audio();
-    rewardUnlock.muted = true;
-    const rewardUnlockPlay = rewardUnlock.play();
-    if (rewardUnlockPlay) rewardUnlockPlay.then(() => { rewardUnlock.pause(); rewardUnlock.src = ''; }).catch(() => {});
+    unlockRewardAudio();
     if (uploadedVoices.length) primePiperAudio();
     const request = ++attempt.current;
     try {
@@ -550,6 +591,11 @@ function Studio({ user, onLogout }) {
       socket.current = client;
       const channel = client.subscribe(`chatrooms.${data.chatroomId}.v2`);
       channel.bind('App\\Events\\ChatMessageEvent', payload => { if (request === attempt.current) receive(payload, 'kick', { channel: data.slug }); });
+      ['App\\Events\\RewardRedemptionEvent', 'App\\Events\\RewardRedeemedEvent', 'App\\Events\\ChannelRewardRedemptionEvent', 'RewardRedemptionEvent', 'RewardRedeemedEvent', 'ChannelRewardRedemptionEvent'].forEach(eventName => {
+        channel.bind(eventName, payload => {
+          if (request === attempt.current) handleRewardEvent(payload);
+        });
+      });
       channel.bind_global((eventName, payload) => {
         if (request !== attempt.current || !currentSettings.current.rewardSoundsEnabled) return;
         if (/reward|redemption/i.test(eventName)) handleRewardEvent(payload);
