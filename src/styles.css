@@ -385,8 +385,47 @@ main { animation: appear .35s ease-out; }
 .user-loading { display: flex; align-items: center; gap: 9px; padding: 18px 0; color: var(--muted); font-size: 10px; }
 .managed-users>.muted { padding: 14px 0; }
 
+.visually-hidden { position: absolute !important; width: 1px !important; height: 1px !important; overflow: hidden !important; clip: rect(1px, 1px, 1px, 1px) !important; white-space: nowrap !important; }
+.rewards-layout { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(260px, .65fr); gap: 20px; }
+.rewards-main, .reward-events { padding: 22px; }
+.rewards-main>.toggle-row { margin: 8px 0 14px; padding: 17px 0 14px; border-bottom: 1px solid var(--line); }
+.reward-upload-bar { display: flex; align-items: center; justify-content: space-between; gap: 15px; margin: 15px 0; padding: 13px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel-raised); }
+.reward-upload-bar>div { display: flex; flex-direction: column; gap: 4px; }
+.reward-upload-bar strong { font-size: 11px; }
+.reward-upload-bar small { color: var(--muted); font-size: 9px; }
+.reward-audio-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-bottom: 16px; }
+.reward-audio-row { min-width: 0; display: flex; align-items: center; gap: 9px; padding: 8px; border: 1px solid var(--line); border-radius: 9px; background: var(--bg); }
+.reward-audio-icon { width: 28px; height: 28px; display: grid; flex-shrink: 0; place-items: center; border-radius: 8px; background: var(--panel-soft); color: var(--accent); }
+.reward-audio-row>div { min-width: 0; flex: 1; }
+.reward-audio-row strong, .reward-audio-row small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.reward-audio-row strong { font-size: 10px; }
+.reward-audio-row small { margin-top: 3px; color: var(--muted); font-size: 8px; }
+.danger-action { color: var(--danger); }
+.reward-loading { display: flex; align-items: center; justify-content: center; gap: 9px; padding: 35px 10px; color: var(--muted); font-size: 11px; }
+.reward-empty { min-height: 220px; padding: 35px 15px; }
+.reward-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 14px; }
+.reward-card { padding: 13px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel-raised); }
+.reward-card-head { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+.reward-card-head>div { min-width: 0; }
+.reward-card-head strong, .reward-card-head small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.reward-card-head strong { font-size: 11px; }
+.reward-card-head small { margin-top: 4px; color: var(--muted); font-size: 9px; }
+.reward-gift { width: 34px; height: 34px; display: grid; flex-shrink: 0; place-items: center; border-radius: 9px; background: var(--panel-soft); color: var(--accent); }
+.reward-card .field label { font-size: 9px; }
+.reward-card .field select { width: 100%; padding: 9px 10px; font-size: 10px; }
+.reward-events { align-self: start; }
+.reward-events>.muted { margin: 10px 0 4px; }
+.reward-event-list { max-height: 430px; overflow: auto; }
+.reward-event { display: flex; align-items: center; gap: 10px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.reward-event>div { min-width: 0; }
+.reward-event strong, .reward-event small { display: block; }
+.reward-event strong { overflow: hidden; font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+.reward-event small { margin-top: 4px; color: var(--muted); font-size: 8px; }
+
 @media (max-width: 950px) {
   .studio-grid { grid-template-columns: 1fr; }
+  .rewards-layout { grid-template-columns: 1fr; }
+  .reward-events { width: 100%; }
   .command-panel { padding-bottom: 0; }
   .command-panel .chat-example { margin-bottom: 3px; }
   .connection-strip { flex-wrap: wrap; }
@@ -407,6 +446,11 @@ main { animation: appear .35s ease-out; }
 }
 
 @media (max-width: 680px) {
+  .rewards-main, .reward-events { padding: 16px 13px; }
+  .reward-upload-bar { align-items: flex-start; flex-direction: column; }
+  .reward-upload-bar .button { width: 100%; }
+  .reward-audio-list, .reward-grid { grid-template-columns: 1fr; }
+  .reward-empty { min-height: 180px; }
   .sidebar { width: 65px; align-items: center; padding: 23px 9px 0; }
   .brand { gap: 0; padding: 0; font-size: 0; }
   .brand-dot, .workspace, .nav-label, .tip-card, .sidebar-footer { display: none; }
